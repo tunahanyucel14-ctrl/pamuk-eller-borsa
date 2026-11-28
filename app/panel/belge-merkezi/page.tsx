@@ -9,7 +9,7 @@ import { parseCreditPlan, type ParsedCreditPlan } from "../../../lib/credit-plan
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_PDF_PAGES = 100;
-type PdfLine = { page: number; text: string };
+type PdfLine = { page: number; text: string; cells?: string[] };
 
 function toBlobArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const buffer = new ArrayBuffer(bytes.byteLength);
@@ -45,16 +45,33 @@ async function readPdfLines(file: File): Promise<PdfLine[]> {
   for (let pageNo = 1; pageNo <= doc.numPages; pageNo++) {
     const page = await doc.getPage(pageNo);
     const content = await page.getTextContent();
-    const grouped = new Map<number, string[]>();
-    for (const item of content.items as Array<{ str?: string; transform?: number[] }>) {
+    const grouped = new Map<number, Array<{ x: number; width: number; text: string }>>();
+    for (const item of content.items as Array<{ str?: string; transform?: number[]; width?: number }>) {
       if (!item.str?.trim() || !item.transform) continue;
       const y = Math.round(item.transform[5] / 3) * 3;
       const current = grouped.get(y) || [];
-      current.push(item.str.trim());
+      current.push({ x: item.transform[4], width: item.width || 0, text: item.str.trim() });
       grouped.set(y, current);
     }
-    const pageLines = [...grouped.entries()].sort((a, b) => b[0] - a[0]).map(([, parts]) => parts.join(" ").replace(/\s+/g, " ").trim()).filter(Boolean);
-    for (const text of pageLines) lines.push({ page: pageNo, text });
+    const pageLines = [...grouped.entries()].sort((a, b) => b[0] - a[0]).map(([, parts]) => {
+      const ordered = parts.sort((a, b) => a.x - b.x);
+      const cells: string[] = [];
+      let cell = "";
+      let rightEdge = Number.NEGATIVE_INFINITY;
+      for (const part of ordered) {
+        const gap = part.x - rightEdge;
+        if (cell && gap > 22) {
+          cells.push(cell.replace(/\s+/g, " ").trim());
+          cell = "";
+        }
+        cell += (cell ? " " : "") + part.text;
+        rightEdge = Math.max(rightEdge, part.x + part.width);
+      }
+      if (cell) cells.push(cell.replace(/\s+/g, " ").trim());
+      const cleanCells = cells.filter(Boolean);
+      return { text: ordered.map((part) => part.text).join(" ").replace(/\s+/g, " ").trim(), cells: cleanCells };
+    }).filter((line) => line.text);
+    for (const line of pageLines) lines.push({ page: pageNo, text: line.text, cells: line.cells });
     page.cleanup();
   }
   return lines;
@@ -182,6 +199,25 @@ export default function BelgeMerkeziPage() {
     lines.forEach((line, index) => sheet.addRow({ page: line.page, line: index + 1, text: line.text }));
     sheet.getRow(1).font = { bold: true };
     sheet.views = [{ state: "frozen", ySplit: 1 }];
+    const structuredRows = lines.filter((line) => (line.cells?.length || 0) > 1);
+    if (structuredRows.length) {
+      const maxCells = Math.min(12, Math.max(...structuredRows.map((line) => line.cells?.length || 0)));
+      const tableSheet = workbook.addWorksheet("PDF Tablosu");
+      tableSheet.columns = [
+        { header: "Sayfa", key: "page", width: 10 },
+        { header: "Satır", key: "line", width: 10 },
+        ...Array.from({ length: maxCells }, (_, index) => ({ header: "Sütun " + (index + 1), key: "c" + index, width: 22 })),
+        { header: "Birleşik Metin", key: "raw", width: 55 },
+      ];
+      structuredRows.forEach((line, index) => {
+        const row: Record<string, string | number> = { page: line.page, line: index + 1, raw: line.text };
+        (line.cells || []).slice(0, maxCells).forEach((value, cellIndex) => { row["c" + cellIndex] = value; });
+        tableSheet.addRow(row);
+      });
+      tableSheet.getRow(1).font = { bold: true };
+      tableSheet.views = [{ state: "frozen", ySplit: 1 }];
+      tableSheet.autoFilter = { from: "A1", to: tableSheet.getRow(1).getCell(maxCells + 3).address };
+    }
     if (creditPlan) {
       const planSheet = workbook.addWorksheet("Kredi Planı");
       planSheet.columns = [
@@ -361,7 +397,7 @@ export default function BelgeMerkeziPage() {
     <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <Tool title="Resim → PDF" detail="JPG ve PNG dosyalarını tek PDF yap." icon={<FileImage/>} disabled={!hasFiles || busy} loading={busy} onClick={() => run(imagesToPdf)}/>
       <Tool title="PDF'leri birleştir" detail="Seçtiğin PDF'leri sırayla birleştir." icon={<Files/>} disabled={!isPdfSet || files.length < 2 || busy} loading={busy} onClick={() => run(mergePdfs)}/>
-      <Tool title="PDF → Excel" detail="PDF metin satırlarını Excel tablosuna aktar." icon={<FileSpreadsheet/>} disabled={!isPdfSet || files.length !== 1 || busy} loading={busy} onClick={() => run(exportExcel)}/>
+      <Tool title="PDF → Excel" detail="Metni ve PDF'deki yatay konumlara göre algılanan sütunları Excel'e aktar." icon={<FileSpreadsheet/>} disabled={!isPdfSet || files.length !== 1 || busy} loading={busy} onClick={() => run(exportExcel)}/>
       <Tool title="PDF → Word" detail="Çıkarılabilir metni Word'de açılabilir belgeye dönüştür." icon={<FileType/>} disabled={!isPdfSet || files.length !== 1 || busy} loading={busy} onClick={() => run(exportWord)}/>
       <Tool title="PDF sayfalarını ayır" detail="İstediğin sayfa aralığını ayrı PDF kaydet." icon={<Scissors/>} disabled={!isPdfSet || files.length !== 1 || busy} loading={busy} onClick={() => run(splitPdf)}>
         <div className="mt-2"><label className={etiket}>Sayfa aralığı</label><input className={girdi} value={pageRange} onChange={(e) => setPageRange(e.target.value)} placeholder="Örn. 2-5" onClick={(e) => e.stopPropagation()}/></div>
@@ -376,11 +412,21 @@ export default function BelgeMerkeziPage() {
       <iframe title="PDF önizleme" src={previewUrl} className="h-[65vh] min-h-80 w-full rounded-xl border border-line bg-white"/>
     </section>}
     {pdfLines.length > 0 && <section className={kart + " space-y-3"}>
-      <h2 className="font-bold">Çıkarılan metin tablosu</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-bold">Çıkarılan metin ve tablo analizi</h2>
+        <span className="rounded-full bg-inner px-3 py-1 text-xs font-semibold">{pdfLines.filter((line) => (line.cells?.length || 0) > 1).length} tablo düzenli satır</span>
+      </div>
+      <p className="text-xs text-muted">Satırların yatay konumları incelenerek sütunlar kural tabanlı ayrıştırılır. PDF'nin düzenine göre sütun sınırlarını kontrol et.</p>
       <div className="max-h-96 overflow-auto rounded-xl border border-line">
         <table className="w-full text-left text-sm"><thead className="sticky top-0 bg-inner"><tr><th className="p-2">Sayfa</th><th className="p-2">Metin</th></tr></thead><tbody>{pdfLines.slice(0, 500).map((line, i) => <tr key={i} className="border-t border-line"><td className="p-2 align-top">{line.page}</td><td className="p-2">{line.text}</td></tr>)}</tbody></table>
       </div>
       {pdfLines.length > 500 && <p className="text-xs text-muted">Önizlemede ilk 500 satır gösteriliyor; Excel çıktısında tüm çıkarılan satırlar bulunur.</p>}
+      {pdfLines.some((line) => (line.cells?.length || 0) > 1) && <div className="space-y-2">
+        <h3 className="text-sm font-semibold">Algılanan sütunlar (ilk 20 satır)</h3>
+        <div className="max-h-72 overflow-auto rounded-xl border border-line">
+          <table className="w-full text-left text-xs"><tbody>{pdfLines.filter((line) => (line.cells?.length || 0) > 1).slice(0, 20).map((line, index) => <tr key={index} className="border-t border-line"><td className="p-2 text-muted">{line.page}</td>{(line.cells || []).slice(0, 8).map((cell, cellIndex) => <td key={cellIndex} className="p-2">{cell}</td>)}</tr>)}</tbody></table>
+        </div>
+      </div>}
     </section>}
     {ocrText && <section className={kart + " space-y-2"}><div className="flex items-center justify-between gap-2"><h2 className="font-bold">OCR sonucu</h2><button className="text-xs text-accent underline" onClick={() => downloadBlob(new Blob([ocrText], {type:"text/plain;charset=utf-8"}), "pamuk-eller-ocr.txt")}>Metni indir</button></div><textarea readOnly value={ocrText} className="min-h-64 w-full rounded-xl border border-line bg-inner p-3 text-sm"/></section>}
     <p className="text-xs text-muted">Not: PDF → Excel, PDF'de metin olarak bulunan satırları aktarır; karmaşık tablo düzenlerinde sütunları otomatik ve kusursuz ayırma garantisi yoktur. Banka ekstresi ve kredi planı gibi finansal belgelerde, ilgili aktarım ekranındaki kontrol ve onay adımlarını kullan.</p>
