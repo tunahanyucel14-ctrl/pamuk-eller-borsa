@@ -115,6 +115,9 @@ test("kredi kartı: yılsız tarih, taksit, iade ve ödeme satırı ayrımı", a
     put("09.10", 40, 174); put("HEPSIBURADA IADE", 100, 174); put("-130,50", 470, 174, true);
     put("12.10", 40, 188); put("INTERNET BANKACILIGI ODEME", 100, 188); put("-5.000,00", 470, 188, true);
     put("14.10", 40, 202); put("SHELL AKARYAKIT", 100, 202); put("300,00", 470, 202, true);
+    put("16.10", 40, 216); put("HEPSIBURADA IADE", 100, 216); put("45,00", 470, 216, true);
+    put("17.10", 40, 230); put("ELEKTRIK FATURASI ODEME", 100, 230); put("210,00", 470, 230, true);
+    put("18.10", 40, 244); put("KREDI KARTI ODEME", 100, 244); put("400,00", 470, 244, true);
   });
   const result = parseStatement(await readPages(bytes));
   assert.equal(result.ok, true);
@@ -123,15 +126,18 @@ test("kredi kartı: yılsız tarih, taksit, iade ve ödeme satırı ayrımı", a
   assert.equal(result.metadata.dueDate, "2026-10-25");
   assert.equal(result.metadata.minPayment, 450);
   assert.equal(result.metadata.cardDebt, 2870);
-  assert.equal(result.metadata.skippedPayments, 1);
+  assert.equal(result.metadata.skippedPayments, 2);
   assert.deepEqual(result.rows.map(r => [r.date, r.type, r.amount]), [
     ["2026-10-03", "gider", 1200],
     ["2026-10-07", "gider", 1500.5],
     ["2026-10-09", "gelir", 130.5],
-    ["2026-10-14", "gider", 300]
+    ["2026-10-14", "gider", 300],
+    ["2026-10-16", "gelir", 45],
+    ["2026-10-17", "gider", 210]
   ]);
   assert.deepEqual(result.rows[0].installment, { current: 3, total: 6 });
-  assert.equal(result.metadata.extractedExpense, 3000.5);
+  assert.equal(result.metadata.extractedExpense, 3210.5);
+  assert.equal(result.metadata.extractedIncome, 175.5);
   assert.ok(result.metadata.notes.some(n => n.includes("transfer")));
 });
 
