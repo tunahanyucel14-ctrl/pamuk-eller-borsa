@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { postAiRequest } from "@/lib/ai-gateway";
+import { readLimitedJson } from "@/lib/read-limited-json.cjs";
 
 export const runtime = "nodejs";
 export const maxDuration = 55;
@@ -154,7 +155,9 @@ export async function POST(request: Request) {
   const user = await auth.json().catch(() => null) as { id?: string } | null;
   if (!user?.id) return NextResponse.json({ error: "Kullanıcı doğrulanamadı." }, { status: 401 });
 
-  const payload = await request.json().catch(() => null);
+  const parsedBody = await readLimitedJson<unknown>(request, 16_000);
+  if (!parsedBody.ok) return NextResponse.json({ error: parsedBody.reason === "too_large" ? "İstek çok büyük." : "İstek gövdesi geçersiz." }, { status: parsedBody.reason === "too_large" ? 413 : 400 });
+  const payload = parsedBody.value;
   const files = payload && typeof payload === "object" && Array.isArray((payload as { files?: unknown }).files) ? (payload as { files: unknown[] }).files : [];
   if (!files.length || files.length > 5) return NextResponse.json({ error: "En fazla 5 ekstre dosyası yükleyebilirsin." }, { status: 400 });
 
