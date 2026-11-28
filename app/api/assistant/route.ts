@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getEvrenDiagnostics, postAiRequest } from "@/lib/ai-gateway";
+import { readLimitedJson } from "@/lib/read-limited-json.cjs";
 export const maxDuration = 60;
 
 export const runtime = "nodejs";
@@ -9,9 +10,9 @@ type ChatLine = { role: "user" | "assistant"; content: string };
 export async function POST(request: Request) {
   const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim();
   if (!token || token.length > 4096) return NextResponse.json({ error: "Giriş yapman gerekiyor." }, { status: 401 });
-  const contentLength = Number(request.headers.get("content-length") || 0);
-  if (contentLength > 24_000) return NextResponse.json({ error: "Mesaj çok uzun." }, { status: 413 });
-  const body = await request.json().catch(() => null);
+  const parsedBody = await readLimitedJson<unknown>(request, 24_000);
+  if (!parsedBody.ok) return NextResponse.json({ error: parsedBody.reason === "too_large" ? "Mesaj çok uzun." : "İstek gövdesi geçersiz." }, { status: parsedBody.reason === "too_large" ? 413 : 400 });
+  const body = parsedBody.value;
   if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "İstek geçersiz." }, { status: 400 });
   const diagnosticsRequested = body.diagnostics === true;
   const message = typeof body.message === "string" ? body.message.trim() : "";
