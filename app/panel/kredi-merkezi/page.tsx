@@ -52,12 +52,22 @@ export default function KrediMerkeziPage(){
     if(saved.length){
       const today=new Date();today.setHours(0,0,0,0);
       const horizon=new Date(today);horizon.setDate(horizon.getDate()+90);
-      const {data:rows,error:rowError}=await supabase.from("family_loan_installments")
-        .select("id,plan_id,installment_no,due_date,installment_amount,status")
-        .eq("family_id",aileId).eq("status","pending").lte("due_date",dateText(horizon))
-        .order("due_date",{ascending:true}).limit(1000);
+      const todayText=dateText(today);
+      const horizonText=dateText(horizon);
+      const [overdueResult,upcomingResult]=await Promise.all([
+        supabase.from("family_loan_installments")
+          .select("id,plan_id,installment_no,due_date,installment_amount,status")
+          .eq("family_id",aileId).eq("status","pending").lt("due_date",todayText)
+          .order("due_date",{ascending:false}).limit(100),
+        supabase.from("family_loan_installments")
+          .select("id,plan_id,installment_no,due_date,installment_amount,status")
+          .eq("family_id",aileId).eq("status","pending").gte("due_date",todayText).lte("due_date",horizonText)
+          .order("due_date",{ascending:true}).limit(300)
+      ]);
+      const rowError=overdueResult.error||upcomingResult.error;
       if(rowError)setError(rowError.message);
-      setInstallments((rows||[]) as Installment[]);
+      const rows=[...(overdueResult.data||[]),...(upcomingResult.data||[])];
+      setInstallments(rows as Installment[]);
     }else setInstallments([]);
     setLoading(false);
   },[aileId]);
@@ -82,7 +92,7 @@ export default function KrediMerkeziPage(){
     const totals:Record<string,number>={};
     activePlans.forEach(p=>{totals[p.currency]=(totals[p.currency]||0)+Math.max(0,Number(p.remaining_amount)||0);});
     return Object.entries(totals).sort(([a],[b])=>a.localeCompare(b));
-  },[plans]);
+  },[activePlans]);
   const next30Totals=sumByCurrency(next30,planById);
   const overdueTotals=sumByCurrency(overdue,planById);
   const next90Count=next30.length+next90.length;
