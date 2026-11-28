@@ -12,7 +12,7 @@ export async function POST(request: Request) {
   if (!token || token.length > 4096) return NextResponse.json({ error: "Giriş yapman gerekiyor." }, { status: 401 });
   const parsedBody = await readLimitedJson<unknown>(request, 24_000);
   if (!parsedBody.ok) return NextResponse.json({ error: parsedBody.reason === "too_large" ? "Mesaj çok uzun." : "İstek gövdesi geçersiz." }, { status: parsedBody.reason === "too_large" ? 413 : 400 });
-  const body = parsedBody.value;
+  const body = parsedBody.value as Record<string, unknown> | null;
   if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "İstek geçersiz." }, { status: 400 });
   const diagnosticsRequested = body.diagnostics === true;
   const message = typeof body.message === "string" ? body.message.trim() : "";
