@@ -64,20 +64,23 @@ export default function KrediMerkeziPage(){
 
   useEffect(()=>{void load();},[load]);
 
+  const activePlans=useMemo(()=>plans.filter(p=>p.status==="active"),[plans]);
   const planById=useMemo(()=>Object.fromEntries(plans.map(p=>[p.id,p])) as Record<string,Plan>,[plans]);
+  const activePlanById=useMemo(()=>Object.fromEntries(activePlans.map(p=>[p.id,p])) as Record<string,Plan>,[activePlans]);
+  const activeInstallments=useMemo(()=>installments.filter(row=>activePlanById[row.plan_id]),[installments,activePlanById]);
   const today=new Date();today.setHours(0,0,0,0);
   const todayText=dateText(today);
   const date30=new Date(today);date30.setDate(date30.getDate()+30);
   const date90=new Date(today);date90.setDate(date90.getDate()+90);
   const date30Text=dateText(date30);
   const date90Text=dateText(date90);
-  const overdue=installments.filter(x=>x.due_date<todayText);
-  const next30=installments.filter(x=>x.due_date>=todayText&&x.due_date<=date30Text);
-  const next90=installments.filter(x=>x.due_date>date30Text&&x.due_date<=date90Text);
-  const upcoming=installments.filter(x=>x.due_date>=todayText).slice(0,10);
+  const overdue=activeInstallments.filter(x=>x.due_date<todayText);
+  const next30=activeInstallments.filter(x=>x.due_date>=todayText&&x.due_date<=date30Text);
+  const next90=activeInstallments.filter(x=>x.due_date>date30Text&&x.due_date<=date90Text);
+  const upcoming=activeInstallments.filter(x=>x.due_date>=todayText).slice(0,10);
   const currencyTotals=useMemo(()=>{
     const totals:Record<string,number>={};
-    plans.forEach(p=>{totals[p.currency]=(totals[p.currency]||0)+Math.max(0,Number(p.remaining_amount)||0);});
+    activePlans.forEach(p=>{totals[p.currency]=(totals[p.currency]||0)+Math.max(0,Number(p.remaining_amount)||0);});
     return Object.entries(totals).sort(([a],[b])=>a.localeCompare(b));
   },[plans]);
   const next30Totals=sumByCurrency(next30,planById);
@@ -100,7 +103,7 @@ export default function KrediMerkeziPage(){
     {error&&<p role="alert" className="rounded-xl border border-down/30 bg-down/5 p-3 text-sm text-down">{error}</p>}
 
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <article className={kart}><p className="text-xs text-muted">Kayıtlı kredi planı</p><b className="mt-2 block text-2xl">{loading?"—":plans.length}</b><p className="mt-1 text-xs text-muted">Aile alanındaki planlar</p></article>
+      <article className={kart}><p className="text-xs text-muted">Aktif kredi planı</p><b className="mt-2 block text-2xl">{loading?"—":plans.length}</b><p className="mt-1 text-xs text-muted">Ödemesi devam eden planlar</p></article>
       <article className={kart}><p className="text-xs text-muted">Kalan kredi bakiyesi</p>{loading?<b className="mt-2 block text-2xl">—</b>:currencyTotals.length?currencyTotals.map(([cur,value])=><b key={cur} className="mt-2 block text-lg">{money(value,cur)}</b>):<b className="mt-2 block text-2xl">—</b>}<p className="mt-1 text-xs text-muted">Para birimine göre ayrı toplam</p></article>
       <article className={kart}><p className="text-xs text-muted">Önümüzdeki 30 gün taksit yükü</p>{loading?<b className="mt-2 block text-2xl">—</b>:next30Totals.length?next30Totals.map(([cur,value])=><b key={cur} className="mt-2 block text-lg">{money(value,cur)}</b>):<b className="mt-2 block text-2xl">0 ₺</b>}<p className="mt-1 text-xs text-muted">{loading?"":next30.length+" bekleyen taksit"}</p></article>
       <article className={kart}><p className="text-xs text-muted">Gecikmiş taksit</p><b className={"mt-2 block text-2xl "+(overdue.length?"text-down":"text-up")}>{loading?"—":overdue.length}</b>{!loading&&overdueTotals.map(([cur,value])=><p key={cur} className="mt-1 text-xs text-down">{money(value,cur)} gecikmiş tutar</p>)}<p className="mt-1 text-xs text-muted">Vadesi geçmiş, ödenmemiş</p></article>
@@ -112,7 +115,7 @@ export default function KrediMerkeziPage(){
 
     <section className={kart}>
       <div className="mb-3 flex items-center justify-between gap-3"><div><h2 className="font-bold">Kayıtlı kredi planları</h2><p className="mt-1 text-xs text-muted">Banka belgesinden aktarılan planlar ve kalan anapara</p></div><Link href="/panel/kredi-planlari" className="text-xs font-bold text-accent">Tüm planlar ↗</Link></div>
-      {loading?<p className="py-6 text-sm text-muted">Kredi kayıtları yükleniyor…</p>:plans.length===0?<div className="rounded-xl border border-dashed border-line p-6 text-center"><Landmark size={25} className="mx-auto mb-2 text-muted"/><p className="text-sm font-semibold">Henüz kayıtlı kredi planı yok</p><p className="mt-1 text-xs text-muted">Banka ödeme planını PDF veya fotoğraf olarak yükleyerek başlayabilirsin.</p><Link href="/panel/kredi-planlari" className="mt-3 inline-flex rounded-xl bg-accent px-4 py-2 text-xs font-bold text-accent-fg">Kredi planı yükle</Link></div>:<div className="space-y-2">{plans.map(p=><div key={p.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-inner p-3"><div><b className="text-sm">{p.bank_name} · {typeName[p.loan_type]||"Kredi"}</b><p className="mt-1 text-xs text-muted">{p.installment_count} taksit · {dateLabel(p.first_due_date)} – {dateLabel(p.last_due_date)}</p></div><div className="text-right"><b className="text-sm">{money(Number(p.remaining_amount),p.currency)}</b><p className="text-xs text-muted">Kalan bakiye</p></div></div>)}</div>}
+      {loading?<p className="py-6 text-sm text-muted">Kredi kayıtları yükleniyor…</p>:plans.length===0?<div className="rounded-xl border border-dashed border-line p-6 text-center"><Landmark size={25} className="mx-auto mb-2 text-muted"/><p className="text-sm font-semibold">Henüz kayıtlı kredi planı yok</p><p className="mt-1 text-xs text-muted">Banka ödeme planını PDF veya fotoğraf olarak yükleyerek başlayabilirsin.</p><Link href="/panel/kredi-planlari" className="mt-3 inline-flex rounded-xl bg-accent px-4 py-2 text-xs font-bold text-accent-fg">Kredi planı yükle</Link></div>:<div className="space-y-2">{plans.map(p=><div key={p.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-inner p-3"><div><b className="text-sm">{p.bank_name} · {typeName[p.loan_type]||"Kredi"}</b><p className="mt-1 text-xs text-muted">{p.installment_count} taksit · {dateLabel(p.first_due_date)} – {dateLabel(p.last_due_date)} · {p.status==="active"?"Aktif":p.status==="completed"?"Tamamlandı":"İptal edildi"}</p></div><div className="text-right"><b className="text-sm">{money(Number(p.remaining_amount),p.currency)}</b><p className="text-xs text-muted">Kalan bakiye</p></div></div>)}</div>}
     </section>
 
     <section className={kart}>
