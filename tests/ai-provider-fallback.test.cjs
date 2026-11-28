@@ -19,8 +19,11 @@ test("Pamuk Eller calls the EVREN gateway and uses its internal auto router by d
 
 test("EVREN reasoning requests have a sufficient token budget and timeout", () => {
   assert.match(source, /max_tokens: Math\.max\(4096/);
-  assert.match(source, /Math\.min\(timeoutMs, 45000\)/);
+  assert.match(source, /Math\.min\(timeoutMs, 55000\)/);
   assert.match(route, /max_tokens: 4096/);
+  assert.match(source, /stream: true/);
+  assert.match(route, /remainingRequestTime\(routeStartedAt, 60_000, 5_000\)/);
+  assert.match(route, /}, aiTimeoutMs\);/);
 });
 
 test("EVREN terms acceptance is diagnosed without exposing the API key", () => {

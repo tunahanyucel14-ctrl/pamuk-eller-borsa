@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getEvrenDiagnostics, postAiRequest } from "@/lib/ai-gateway";
 import { readLimitedJson } from "@/lib/read-limited-json.cjs";
+import { remainingRequestTime } from "@/lib/request-deadline.cjs";
 export const maxDuration = 60;
 
 export const runtime = "nodejs";
@@ -8,6 +9,7 @@ export const runtime = "nodejs";
 type ChatLine = { role: "user" | "assistant"; content: string };
 
 export async function POST(request: Request) {
+  const routeStartedAt = Date.now();
   const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim();
   if (!token || token.length > 4096) return NextResponse.json({ error: "Giriş yapman gerekiyor." }, { status: 401 });
   const parsedBody = await readLimitedJson<unknown>(request, 24_000);
@@ -229,6 +231,8 @@ export async function POST(request: Request) {
   }
 
   try {
+    const aiTimeoutMs = remainingRequestTime(routeStartedAt, 60_000, 5_000);
+    if (aiTimeoutMs < 1_000) return NextResponse.json({ error: "İstek zaman sınırına ulaştı. Daha kısa bir mesajla tekrar dene.", code: "AI_TIMEOUT" }, { status: 504 });
     const aiCall = await postAiRequest(request, "/v1/chat/completions", {
       model: "openai/gpt-5.4",
       messages: [
@@ -239,7 +243,7 @@ export async function POST(request: Request) {
       ],
       temperature: 0.3,
       max_tokens: 4096,
-    }, 45000);
+    }, aiTimeoutMs);
 
     if (aiCall.failure) {
       console.error("[assistant-ai] provider request failed", { provider: aiCall.provider, code: aiCall.failure.code, authMethod: aiCall.failure.authMethod, upstreamErrorType: aiCall.failure.upstreamErrorType, upstreamErrorCode: aiCall.failure.upstreamErrorCode });
@@ -251,7 +255,8 @@ export async function POST(request: Request) {
     if (typeof reply !== "string" || !reply.trim()) {
       return NextResponse.json({ error: "Yapay zekâ boş veya okunamayan bir yanıt döndürdü.", code: "AI_EMPTY_RESPONSE" }, { status: 502 });
     }
-    return NextResponse.json({ reply: reply.slice(0, 10000) });
+    const actualModel = typeof data?.model === "string" ? data.model : aiCall.model;
+    return NextResponse.json({ reply: reply.slice(0, 10000), model: actualModel });
   } catch (error) {
     console.error("[assistant-ai] request failed", { errorName: error instanceof Error ? error.name : "UnknownError" });
     return NextResponse.json({ error: "Yapay zekâ isteği tamamlanamadı. Tekrar dene.", code: "AI_REQUEST_FAILED" }, { status: 502 });
