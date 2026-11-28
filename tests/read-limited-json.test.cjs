@@ -58,7 +58,7 @@ test("rejects malformed JSON and invalid UTF-8", async () => {
   });
 });
 
-test("AI and both bank statement routes enforce the streamed request limit", () => {
+test("AI, bank statement and receipt routes enforce the streamed request limit", () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const root = path.join(__dirname, "..");
@@ -66,6 +66,7 @@ test("AI and both bank statement routes enforce the streamed request limit", () 
     "app/api/assistant/route.ts",
     "app/api/statement/route.ts",
     "app/api/statement-local/route.ts",
+    "app/api/receipt/route.ts",
   ]) {
     const source = fs.readFileSync(path.join(root, route), "utf8");
     assert.match(source, /readLimitedJson/);
