@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { parseStatement } from "../../../lib/statement-local-parser.cjs";
 import { readPdfPages, PdfReadError } from "../../../lib/statement-pdf-reader.mjs";
+import { readLimitedJson } from "../../../lib/read-limited-json.cjs";
 
 // Yapay zekasız ekstre okuma: PDF metin katmanı + kural tabanlı ayrıştırıcı. Hiçbir harici yapay zekâ servisi çağrılmaz.
 export const runtime = "nodejs";
@@ -52,7 +53,9 @@ export async function POST(request: Request) {
   const user = await auth.json().catch(() => null) as { id?: string } | null;
   if (!user?.id) return NextResponse.json({ error: "Kullanıcı doğrulanamadı." }, { status: 401 });
 
-  const payload = await request.json().catch(() => null) as { files?: unknown; password?: unknown } | null;
+  const parsedBody = await readLimitedJson<unknown>(request, 16_000);
+  if (!parsedBody.ok) return NextResponse.json({ error: parsedBody.reason === "too_large" ? "İstek çok büyük." : "İstek gövdesi geçersiz." }, { status: parsedBody.reason === "too_large" ? 413 : 400 });
+  const payload = parsedBody.value as { files?: unknown; password?: unknown } | null;
   const files = payload && Array.isArray(payload.files) ? payload.files : [];
   const password = typeof payload?.password === "string" && payload.password.length <= 128 ? payload.password : undefined;
   if (files.length !== 1) return NextResponse.json({ error: "Yerel okuma için tek bir PDF dosyası gerekir." }, { status: 400 });
