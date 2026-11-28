@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createWorker } from "tesseract.js";
 import { parseReceiptText } from "@/lib/receipt-parser.mjs";
+import { readLimitedJson } from "@/lib/read-limited-json.cjs";
 
 export const maxDuration = 55;
 export const runtime = "nodejs";
@@ -62,7 +63,9 @@ export async function POST(request: Request) {
   const user = await auth.json().catch(() => null) as { id?: string } | null;
   if (!user?.id) return NextResponse.json({ error: "Kullanıcı doğrulanamadı." }, { status: 401 });
 
-  const payload = await request.json().catch(() => null);
+  const parsedBody = await readLimitedJson<unknown>(request, 32_000);
+  if (!parsedBody.ok) return NextResponse.json({ error: parsedBody.reason === "too_large" ? "İstek çok büyük veya geçersiz." : "İstek gövdesi geçersiz." }, { status: parsedBody.reason === "too_large" ? 413 : 400 });
+  const payload = parsedBody.value;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return NextResponse.json({ error: "İstek gövdesi geçersiz." }, { status: 400 });
   }
