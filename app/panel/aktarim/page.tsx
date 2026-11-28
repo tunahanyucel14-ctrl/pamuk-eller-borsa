@@ -12,7 +12,7 @@ import { kart, girdi, dugme, etiket, baslik } from "../../../lib/ui";
 type MapKey="date"|"description"|"amount"|"kind";
 type ParsedRow={cells:string[];line:number};
 type ReadyRow={fingerprint:string;account_id:string;category_id:string|null;kind:"gelir"|"gider";amount:number;tx_date:string;description:string;line:number};
-type StatementMeta={bankName:string|null;accountType?:"kredi_karti"|"vadesiz"|"vadeli"|"katilim"|"bilinmiyor";detectedColumns?:{date:string|null;description:string|null;debit:string|null;credit:string|null;amount:string|null;balance:string|null;value_date:string|null};currency:string|null;periodStart:string|null;periodEnd:string|null;statementIncome:number|null;statementExpense:number|null;skippedRows:number;extractedIncome:number;extractedExpense:number;atLimit?:boolean};
+type StatementMeta={bankName:string|null;accountType?:"kredi_karti"|"vadesiz"|"vadeli"|"katilim"|"bilinmiyor";detectedColumns?:{date:string|null;description:string|null;debit:string|null;credit:string|null;amount:string|null;balance:string|null;value_date:string|null};currency:string|null;periodStart:string|null;periodEnd:string|null;statementIncome:number|null;statementExpense:number|null;skippedRows:number;extractedIncome:number;extractedExpense:number;atLimit?:boolean;engine?:string;layout?:string;notes?:string[];directionVerified?:number;skippedPayments?:number;minPayment?:number|null;dueDate?:string|null;cardDebt?:number|null};
 const normalize=(s:string)=>s.toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i").replace(/[^a-z0-9]+/g," ").trim();
 function parseCsv(text:string):string[][]{
  const first=text.split(/\r?\n/,1)[0]||"";
@@ -125,6 +125,9 @@ export default function AktarimPage(){
  const [ocrBusy,setOcrBusy]=useState(false);
  const [result,setResult]=useState<{inserted:number;duplicates:number;checked:number}|null>(null);
  const [statementMeta,setStatementMeta]=useState<StatementMeta|null>(null);
+ const [pdfPassword,setPdfPassword]=useState("");
+ const [needPassword,setNeedPassword]=useState<File|null>(null);
+ const [aiOffer,setAiOffer]=useState<File|null>(null);
  const [showAllPreview,setShowAllPreview]=useState(false);
  const [acknowledgeReconciliation,setAcknowledgeReconciliation]=useState(false);
  const [allowAnonymousSample,setAllowAnonymousSample]=useState(false);
@@ -152,8 +155,12 @@ export default function AktarimPage(){
   return "";
  }
 
+ function resetStatementState(){
+  setError("");setMessage("");setResult(null);setStatementMeta(null);setShowAllPreview(false);setAcknowledgeReconciliation(false);setFileName("");setHeaders([]);setRows([]);setCategoryOverrides({});setNeedPassword(null);setAiOffer(null);
+ }
+
  async function statementFilesSelected(files?:FileList|null){
-  setError("");setMessage("");setResult(null);setStatementMeta(null);setShowAllPreview(false);setAcknowledgeReconciliation(false);setFileName("");setHeaders([]);setRows([]);setCategoryOverrides({});
+  resetStatementState();
   const selected=Array.from(files||[]);
   if(!selected.length)return;
   if(ocrBusy)return;
@@ -163,6 +170,13 @@ export default function AktarimPage(){
   if(selected.some(file=>!statementMime(file))){setError("PDF, JPG, PNG veya WEBP dosyaları destekleniyor.");return;}
   const pdfCount=selected.filter(file=>statementMime(file)==="application/pdf").length;
   if(pdfCount>1||(pdfCount&&selected.length>1)){setError("PDF dosyasını tek başına seç. Birden fazla ekran görüntüsünü birlikte yükleyebilirsin.");return;}
+  // PDF: önce yapay zekasız yerel okuma. Görseller yalnızca yapay zekâ ile okunabilir.
+  await runStatement(selected,pdfCount===1?"local":"ai","");
+ }
+
+ async function runStatement(selected:File[],engine:"local"|"ai",password:string){
+  if(ocrBusy)return;
+  setError("");setMessage("");setNeedPassword(null);setAiOffer(null);
   setOcrBusy(true);
   const uploaded:{path:string;mimeType:string}[]=[];
   try{
@@ -176,9 +190,15 @@ export default function AktarimPage(){
     if(uploadError)throw new Error("Dosya güvenli alana yüklenemedi: "+uploadError.message);
     uploaded.push({path,mimeType});
    }
-   const response=await fetch("/api/statement",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+sessionData.session.access_token},body:JSON.stringify({files:uploaded})});
+   const endpoint=engine==="local"?"/api/statement-local":"/api/statement";
+   const body=engine==="local"?{files:uploaded,password:password||undefined}:{files:uploaded};
+   const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+sessionData.session.access_token},body:JSON.stringify(body)});
    const data=await response.json().catch(()=>({}));
-   if(!response.ok)throw new Error(data.error||"Dosyadan ekstre okunamadı.");
+   if(!response.ok){
+    if(engine==="local"&&(data.code==="PDF_PASSWORD"||data.code==="PDF_PASSWORD_WRONG"))setNeedPassword(selected[0]);
+    if(engine==="local"&&(data.code==="NO_TEXT"||data.code==="NO_ROWS"))setAiOffer(selected[0]);
+    throw new Error(data.error||"Dosyadan ekstre okunamadı.");
+   }
    const extracted=Array.isArray(data.rows)?data.rows as {date:string;description:string;amount:number;type:"gelir"|"gider"}[]:[];
    if(data.metadata&&typeof data.metadata==="object")setStatementMeta(data.metadata as StatementMeta);
    if(!extracted.length)throw new Error("Dosyada aktarılabilir işlem bulunamadı.");
@@ -187,7 +207,8 @@ export default function AktarimPage(){
    setRows(extracted.map((r,i)=>({line:i+2,cells:[r.date,r.description,String(r.amount),r.type]})));
    setMapping({date:"0",description:"1",amount:"2",kind:"3"});
    setCategoryOverrides({});
-   setMessage(extracted.length+" işlem dosyadan okundu. Aktarmadan önce satırları kontrol et.");
+   setPdfPassword("");
+   setMessage(extracted.length+" işlem "+(engine==="local"?"yapay zekâ kullanılmadan, yerel kurallarla":"yapay zekâ ile")+" okundu. Aktarmadan önce satırları kontrol et.");
   }catch(e){setError(e instanceof Error?e.message:"Ekstre işlenirken hata oluştu.");}
   finally{
    if(uploaded.length){const {error:cleanupError}=await supabase.storage.from("receipts").remove(uploaded.map(file=>file.path));if(cleanupError)console.warn("Geçici ekstre dosyaları temizlenemedi:",cleanupError.message);}
@@ -291,10 +312,10 @@ export default function AktarimPage(){
   setMessage("Anonim test örneği cihazında oluşturuldu. Sunucuya veya başka bir yere gönderilmedi.");
  }
 
- function reset(){setAllowAnonymousSample(false);setFileName("");setHeaders([]);setRows([]);setCategoryOverrides({});setResult(null);setStatementMeta(null);setShowAllPreview(false);setAcknowledgeReconciliation(false);setError("");setMessage("");}
+ function reset(){setNeedPassword(null);setAiOffer(null);setPdfPassword("");setAllowAnonymousSample(false);setFileName("");setHeaders([]);setRows([]);setCategoryOverrides({});setResult(null);setStatementMeta(null);setShowAllPreview(false);setAcknowledgeReconciliation(false);setError("");setMessage("");}
  const setMap=(key:MapKey,value:string)=>setMapping(old=>({...old,[key]:value}));
  return <div className="mx-auto flex max-w-6xl flex-col gap-5">
-  <header><p className="text-xs font-black uppercase tracking-[.2em] text-accent">Pamuk Eller · Veri aktarımı</p><h1 className={baslik}>Banka Ekstresi İçe Aktar</h1><p className="mt-2 max-w-3xl text-sm text-muted">Bankandan indirdiğin CSV ekstresini yükle. Sütunları kontrol et, işlemleri ön izle ve tek seferde hesabına aktar. Banka şifresi veya kart bilgisi istemiyoruz.</p></header>
+  <header><p className="text-xs font-black uppercase tracking-[.2em] text-accent">Pamuk Eller · Veri aktarımı</p><h1 className={baslik}>Banka Ekstresi İçe Aktar</h1><p className="mt-2 max-w-3xl text-sm text-muted">Bankandan indirdiğin CSV, Excel veya PDF ekstresini yükle. PDF'ler yapay zekâ kullanılmadan, özel kurallarla okunur. Sütunları kontrol et, işlemleri ön izle ve tek seferde hesabına aktar. Banka şifresi veya kart bilgisi istemiyoruz.</p></header>
   {error&&<p role="alert" className="rounded-xl border border-down/30 bg-down/5 p-3 text-sm text-down">{error}</p>}
   {message&&<p role="status" className="rounded-xl border border-up/30 bg-up/5 p-3 text-sm text-up">{message}</p>}
   {!yazabilir&&<p className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-sm">İzleyici rolü içe aktarma yapamaz.</p>}
@@ -304,7 +325,9 @@ export default function AktarimPage(){
    <div className="rounded-2xl border border-line bg-inner/50 p-4">
     <div className="mb-3 flex items-center gap-3"><span className="rounded-xl bg-accent/10 p-2 text-accent"><FileImage size={20}/></span><div><h3 className="text-sm font-bold">Banka ekstresini PDF veya görselle aktar</h3><p className="text-xs text-muted">PDF tek dosya · En fazla 5 görsel · Her dosya 6 MB, toplam 12 MB</p></div></div>
     <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-accent/40 bg-card px-4 py-4 text-sm font-semibold transition hover:border-accent">{ocrBusy?"Ekstre okunuyor…":"PDF veya görsel seç"} <FileImage size={17}/><input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" multiple className="sr-only" disabled={ocrBusy||!yazabilir} onChange={e=>{void statementFilesSelected(e.target.files);e.currentTarget.value="";}}/></label>
-    <p className="mt-2 text-[11px] leading-5 text-muted">Yazma yetkin varsa yapay zekâ PDF metnini ve sayfa görüntülerini veya görselleri okuyarak tarih, açıklama, tutar ve gelir/gider türünü çıkarır. Aktarım öncesinde tüm satırları kontrol et; şifreli PDF ve bulanık görüntüler okunamayabilir.</p>
+    <p className="mt-2 text-[11px] leading-5 text-muted">PDF ekstreler yapay zekâ kullanılmadan, PDF içindeki metin ve tablo konumlarından okunur; kart ekstresindeki ödeme satırları transfer sayılıp aktarım dışı bırakılır. Ekran görüntüleri ve metni olmayan (taranmış) PDF'ler yalnızca yapay zekâ ile okunabilir. Aktarım öncesinde tüm satırları kontrol et.</p>
+    {needPassword&&<div className="mt-3 flex flex-wrap items-end gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3"><div className="min-w-[200px] flex-1"><label className={etiket}>PDF şifresi</label><input type="password" autoComplete="off" maxLength={128} value={pdfPassword} onChange={e=>setPdfPassword(e.target.value)} className={girdi} placeholder="Bankanın ekstre için verdiği şifre"/></div><button type="button" disabled={ocrBusy||!pdfPassword} onClick={()=>void runStatement([needPassword],"local",pdfPassword)} className={dugme}>Şifreyle tekrar dene</button></div>}
+    {aiOffer&&<div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card p-3 text-xs"><span className="text-muted">Bu PDF yerel kurallarla okunamadı. İstersen yapay zekâ ile okumayı deneyebilirsin; dosya bu durumda yapay zekâ servisine gönderilir.</span><button type="button" disabled={ocrBusy} onClick={()=>void runStatement([aiOffer],"ai","")} className={dugme}>Yapay zekâ ile oku</button></div>}
    </div>
    <div className="rounded-xl bg-accent/5 p-3 text-xs leading-5 text-muted"><ShieldCheck size={15} className="mr-1 inline text-accent"/> Ekstre, kullanıcıya özel ve erişim kontrollü depolama alanına yüklenir; yalnızca oturum sahibinin dosyaya erişimi vardır. Aktarımda sadece onayladığın işlem alanları hesabına kaydedilir. Önce küçük bir CSV ile deneme yapmanı öneririz.</div>
   </section>
@@ -318,6 +341,9 @@ export default function AktarimPage(){
    <div className="flex flex-wrap gap-2 text-xs"><span className="rounded-full bg-up/10 px-3 py-1 font-semibold text-up">{ready.length} aktarılabilir</span><span className="rounded-full bg-amber-500/10 px-3 py-1 font-semibold text-amber-600">{invalidCount} geçersiz / atlanacak</span><span className="rounded-full bg-inner px-3 py-1 text-muted">Önizleme: {Math.min(ready.length,40)} satır</span></div>
    {statementMeta&&<div className="rounded-xl border border-line bg-inner/60 p-4">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wide text-muted">Ekstre tanıma özeti</p><h3 className="mt-1 text-base font-bold">{statementMeta.bankName||"Banka otomatik tanımlanamadı"}</h3><p className="text-xs text-muted">{statementMeta.periodStart||statementMeta.periodEnd?[statementMeta.periodStart,statementMeta.periodEnd].filter(Boolean).join(" – "):"Ekstre dönemi belirlenemedi"}{statementMeta.currency?" · "+statementMeta.currency:""}</p><p className="mt-1 text-xs font-semibold text-accent">Hesap türü: {({kredi_karti:"Kredi kartı",vadesiz:"Vadesiz hesap",vadeli:"Vadeli hesap",katilim:"Katılım hesabı",bilinmiyor:"Belirlenemedi"} as Record<string,string>)[statementMeta.accountType||"bilinmiyor"]}</p></div><span className="rounded-full bg-up/10 px-3 py-1 text-xs font-semibold text-up">{ready.length} doğrulanabilir işlem</span></div>
+   {statementMeta.engine==="local-rules"&&<p className="mt-2 text-[11px] font-semibold text-accent"><ShieldCheck size={13} className="mr-1 inline"/> Yapay zekâ kullanılmadan, yerel kurallarla okundu{statementMeta.layout==="headerless"?" (başlıksız düzen)":""}.</p>}
+   {statementMeta.notes&&statementMeta.notes.length>0&&<ul className="mt-2 space-y-1 text-xs text-muted">{statementMeta.notes.map((note,i)=><li key={i}>• {note}</li>)}</ul>}
+   {statementMeta.accountType==="kredi_karti"&&(statementMeta.dueDate||statementMeta.minPayment!=null||statementMeta.cardDebt!=null)&&<div className="mt-3 grid gap-2 text-xs sm:grid-cols-3">{statementMeta.cardDebt!=null&&<div className="rounded-lg bg-card p-2"><span className="text-muted">Dönem borcu</span><b className="block">{para(statementMeta.cardDebt,statementMeta.currency||"TRY")}</b></div>}{statementMeta.minPayment!=null&&<div className="rounded-lg bg-card p-2"><span className="text-muted">Asgari ödeme</span><b className="block">{para(statementMeta.minPayment,statementMeta.currency||"TRY")}</b></div>}{statementMeta.dueDate&&<div className="rounded-lg bg-card p-2"><span className="text-muted">Son ödeme tarihi</span><b className="block">{statementMeta.dueDate}</b></div>}</div>}
     {statementMeta.detectedColumns&&<div className="mt-3 rounded-lg border border-line bg-card p-3"><p className="text-xs font-bold">Ekstre sütun yapısı</p><div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">{([["İşlem tarihi",statementMeta.detectedColumns.date],["Açıklama",statementMeta.detectedColumns.description],["Borç",statementMeta.detectedColumns.debit],["Alacak",statementMeta.detectedColumns.credit],["Tutar",statementMeta.detectedColumns.amount],["Bakiye",statementMeta.detectedColumns.balance],["Valör",statementMeta.detectedColumns.value_date]] as [string,string|null][]).filter(([,value])=>value).map(([label,value])=><div key={label} className="rounded-md bg-inner p-2"><span className="block text-muted">{label}</span><b className="break-words">{value}</b></div>)}</div><p className="mt-2 text-[11px] text-muted">Sütun başlıkları belgeden otomatik algılanır. İşlem yönü ve tutarları aktarım öncesinde yine kontrol et.</p></div>}
     {statementDiagnostics&&<div className="mt-3 rounded-lg border border-line bg-card p-3">
      <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold uppercase tracking-wide text-muted">Ekstre doğruluk merkezi</p><p className="mt-1 text-xs text-muted">Bu puan otomatik kontrollerin sonucudur; bankanın doğruladığı resmî bir doğruluk oranı değildir.</p></div><div className={"rounded-xl px-4 py-2 text-center "+(statementDiagnostics.score>=85?"bg-up/10 text-up":statementDiagnostics.score>=65?"bg-amber-500/10 text-amber-600":"bg-down/10 text-down")}><b className="block text-2xl">{statementDiagnostics.score}/100</b><span className="text-[10px] font-semibold uppercase">{statementDiagnostics.score>=85?"İyi":statementDiagnostics.score>=65?"Kontrol gerekli":"Düşük güven"}</span></div></div>
@@ -340,3 +366,4 @@ export default function AktarimPage(){
   <section className="rounded-2xl border border-line bg-inner/60 p-4"><h3 className="text-sm font-bold">Güvenli aktarım notları</h3><ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-5 text-muted"><li>CSV ve XLSX dosyaları, PDF banka ekstreleri ve JPG, PNG, WEBP görselleri desteklenir. PDF tek başına yüklenir; birden fazla görsel birlikte seçilebilir. Excel dosyalarında ilk çalışma sayfası okunur; eski XLS biçimi desteklenmez.</li><li>Dosyadaki sütun eşleştirmesini ve tüm işlem satırlarını aktarım öncesi kontrol et. Hatalı eşleştirme gelir ve giderleri ters kaydedebilir. Ekstre toplamları uyuşmuyorsa aktarımı durdur.</li><li>Yalnızca gelir ve gider aktarılır; transfer kayıtları otomatik aktarılmaz.</li><li>Mevcut işlemlerin silinmez veya değiştirilmez. Mükerrer kontrolü aynı hesap, tarih, tutar, açıklama ve satır sırasına dayanır.</li><li>Bu özellik banka bağlantısı değildir; hesap hareketlerini senin indirdiğin dosyadan içe aktarır.</li></ul></section>
  </div>;
 }
+

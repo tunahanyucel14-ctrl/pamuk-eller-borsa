@@ -2,6 +2,11 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // Yerel (yapay zekasız) PDF ekstre okuma sunucuda pdfjs-dist kullanır; paket olduğu gibi çalıştırılmalı.
+  serverExternalPackages: ["pdfjs-dist"],
+  outputFileTracingIncludes: {
+    "/api/statement-local": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
+  },
   async headers() {
     return [
       {
@@ -18,3 +23,4 @@ const nextConfig: NextConfig = {
 };
 
 export default nextConfig;
+
