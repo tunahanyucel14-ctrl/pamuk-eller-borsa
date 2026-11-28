@@ -45,6 +45,17 @@ test("rejects malformed JSON and invalid UTF-8", async () => {
     ok: false,
     reason: "invalid_json",
   });
+  const invalidUtf8 = new Request("https://pamuk-eller.test/api", {
+    method: "POST",
+    body: new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([0xc3, 0x28])); controller.close(); },
+    }),
+    duplex: "half",
+  });
+  assert.deepEqual(await readLimitedJson(invalidUtf8, 100), {
+    ok: false,
+    reason: "invalid_json",
+  });
 });
 
 test("AI and both bank statement routes enforce the streamed request limit", () => {
